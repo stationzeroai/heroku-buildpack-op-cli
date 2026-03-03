@@ -1,0 +1,64 @@
+#!/bin/bash
+set -euo pipefail
+
+BUILD_DIR=$1
+CACHE_DIR=$2
+ENV_DIR=$3
+
+DEST="$BUILD_DIR/vendor/1password"
+mkdir -p "$DEST/bin"
+
+ARCH="amd64"
+
+# Check for required tools
+if ! command -v unzip &>/dev/null; then
+  echo "       ERROR: unzip is required but not found on this stack"
+  exit 1
+fi
+
+# Support version pinning via OP_CLI_VERSION config var
+if [ -f "$ENV_DIR/OP_CLI_VERSION" ]; then
+  OP_VERSION="v$(cat "$ENV_DIR/OP_CLI_VERSION")"
+  echo "-----> Using pinned 1Password CLI version: $OP_VERSION"
+else
+  # Fetch latest stable version from 1Password's update check endpoint
+  OP_VERSION=$(curl -sf https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N \
+    | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1) || {
+    echo "       ERROR: Failed to determine latest 1Password CLI version"
+    exit 1
+  }
+  OP_VERSION="v${OP_VERSION}"
+  echo "-----> Detected latest 1Password CLI version: $OP_VERSION"
+fi
+
+# Use cached binary if version matches
+CACHED_BINARY="$CACHE_DIR/op-${OP_VERSION}"
+if [ -f "$CACHED_BINARY" ]; then
+  echo "-----> Using cached 1Password CLI $OP_VERSION"
+  cp "$CACHED_BINARY" "$DEST/bin/op"
+else
+  echo "-----> Downloading 1Password CLI $OP_VERSION"
+
+  curl -sSfo "$DEST/op.zip" \
+    "https://cache.agilebits.com/dist/1P/op2/pkg/${OP_VERSION}/op_linux_${ARCH}_${OP_VERSION}.zip" || {
+    echo "       ERROR: Failed to download 1Password CLI $OP_VERSION"
+    exit 1
+  }
+
+  unzip -od "$DEST/bin" "$DEST/op.zip"
+  rm -f "$DEST/op.zip" "$DEST/bin/op.sig"
+
+  # Cache for future builds
+  mkdir -p "$CACHE_DIR"
+  cp "$DEST/bin/op" "$CACHED_BINARY"
+fi
+
+chmod +x "$DEST/bin/op"
+
+# Add op to PATH at runtime via .profile.d
+mkdir -p "$BUILD_DIR/.profile.d"
+cat <<'EOF' > "$BUILD_DIR/.profile.d/1password.sh"
+export PATH="$PATH:/app/vendor/1password/bin"
+EOF
+
+echo "-----> 1Password CLI $OP_VERSION installed"
