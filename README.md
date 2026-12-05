@@ -12,11 +12,20 @@ Set your service account token:
 
     heroku config:set OP_SERVICE_ACCOUNT_TOKEN=<your-token>
 
-### Version Pinning (optional)
+### Verified version
 
-By default, the latest CLI version is installed. To pin a specific version:
+This buildpack installs 1Password CLI 2.43.0 for Linux amd64. It checks
+the SHA-256 of the download and verifies the binary before installation,
+including when it is reused from the build cache.
 
-    heroku config:set OP_CLI_VERSION=2.30.0
+Leave `OP_CLI_VERSION` unset or set it to `2.43.0`. Builds with another
+value fail so that every installed version has verified checksums.
+
+To update the CLI, download the exact Linux amd64 archive from 1Password.
+Verify the included `op.sig` against the binary using the
+[official 1Password signing key](https://www.1password.dev/cli/verify).
+Update the version and both SHA-256 values in `bin/compile`, and update
+the version documented here.
 
 ## Verify
 
