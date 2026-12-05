@@ -6,54 +6,65 @@ CACHE_DIR=$2
 ENV_DIR=$3
 
 DEST="$BUILD_DIR/vendor/1password"
-mkdir -p "$DEST/bin"
 
 ARCH="amd64"
+OP_VERSION="v2.43.0"
+ARCHIVE_SHA256="bf8618bc435d44f024459f31c7e6c55f7497dcc4f05caf0168c59edd1facc751"
+BINARY_SHA256="146b8df0456c97298137edbb15cde30ab84f7aec8aac3ba18dfb0b23184b76a2"
 
-# Check for required tools
-if ! command -v unzip &>/dev/null; then
-  echo "       ERROR: unzip is required but not found on this stack"
+for tool in unzip sha256sum; do
+  if ! command -v "$tool" &>/dev/null; then
+    echo "       ERROR: $tool is required but not found on this stack"
+    exit 1
+  fi
+done
+
+if [ -f "$ENV_DIR/OP_CLI_VERSION" ] && [ "$(< "$ENV_DIR/OP_CLI_VERSION")" != "${OP_VERSION#v}" ]; then
+  echo "       ERROR: OP_CLI_VERSION must match the verified version ${OP_VERSION#v}, or be unset"
   exit 1
 fi
 
-# Support version pinning via OP_CLI_VERSION config var
-if [ -f "$ENV_DIR/OP_CLI_VERSION" ]; then
-  OP_VERSION="v$(cat "$ENV_DIR/OP_CLI_VERSION")"
-  echo "-----> Using pinned 1Password CLI version: $OP_VERSION"
-else
-  # Fetch latest stable version from 1Password's update check endpoint
-  OP_VERSION=$(curl -sf https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N \
-    | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1) || {
-    echo "       ERROR: Failed to determine latest 1Password CLI version"
-    exit 1
-  }
-  OP_VERSION="v${OP_VERSION}"
-  echo "-----> Detected latest 1Password CLI version: $OP_VERSION"
-fi
+verify_sha256() {
+  local expected=$1 path=$2 actual
+  actual=$(sha256sum < "$path") || return 1
+  [ "${actual%% *}" = "$expected" ]
+}
 
-# Use cached binary if version matches
+mkdir -p "$CACHE_DIR"
+WORK_DIR=$(mktemp -d "$CACHE_DIR/.op-${OP_VERSION}.XXXXXX")
+trap 'rm -rf -- "$WORK_DIR"' EXIT
+
 CACHED_BINARY="$CACHE_DIR/op-${OP_VERSION}"
-if [ -f "$CACHED_BINARY" ]; then
-  echo "-----> Using cached 1Password CLI $OP_VERSION"
-  cp "$CACHED_BINARY" "$DEST/bin/op"
+if [ -f "$CACHED_BINARY" ] &&
+  cp -- "$CACHED_BINARY" "$WORK_DIR/op" &&
+  verify_sha256 "$BINARY_SHA256" "$WORK_DIR/op"; then
+  echo "-----> Verified cached 1Password CLI $OP_VERSION (SHA-256)"
 else
+  if [ -f "$CACHED_BINARY" ]; then
+    echo "-----> Ignoring cached 1Password CLI $OP_VERSION that failed verification"
+  fi
+
   echo "-----> Downloading 1Password CLI $OP_VERSION"
-
-  curl -sSfo "$DEST/op.zip" \
-    "https://cache.agilebits.com/dist/1P/op2/pkg/${OP_VERSION}/op_linux_${ARCH}_${OP_VERSION}.zip" || {
-    echo "       ERROR: Failed to download 1Password CLI $OP_VERSION"
+  curl -sSfo "$WORK_DIR/op.zip" \
+    "https://cache.agilebits.com/dist/1P/op2/pkg/${OP_VERSION}/op_linux_${ARCH}_${OP_VERSION}.zip"
+  if ! verify_sha256 "$ARCHIVE_SHA256" "$WORK_DIR/op.zip"; then
+    echo "       ERROR: SHA-256 mismatch for the 1Password CLI archive"
     exit 1
-  }
+  fi
 
-  unzip -od "$DEST/bin" "$DEST/op.zip"
-  rm -f "$DEST/op.zip" "$DEST/bin/op.sig"
-
-  # Cache for future builds
-  mkdir -p "$CACHE_DIR"
-  cp "$DEST/bin/op" "$CACHED_BINARY"
+  unzip -p "$WORK_DIR/op.zip" op > "$WORK_DIR/op"
+  if ! verify_sha256 "$BINARY_SHA256" "$WORK_DIR/op"; then
+    echo "       ERROR: SHA-256 mismatch for the 1Password CLI binary"
+    exit 1
+  fi
+  echo "-----> Verified 1Password CLI $OP_VERSION archive and binary (SHA-256)"
 fi
 
-chmod +x "$DEST/bin/op"
+mkdir -p "$DEST/bin"
+install -m 755 "$WORK_DIR/op" "$DEST/bin/op"
+if [ -f "$WORK_DIR/op.zip" ]; then
+  mv -f -- "$WORK_DIR/op" "$CACHED_BINARY"
+fi
 
 # Add op to PATH at runtime via .profile.d
 mkdir -p "$BUILD_DIR/.profile.d"
